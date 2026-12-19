@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>知行 · 计划打卡</title>
+  <meta name="description" content="知行：待办、习惯打卡、倒计时、集，游戏化自律小助手。纯本地离线可用。">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="知行">
+  <meta name="theme-color" content="#4f6df5">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <header class="topbar">
+    <div class="brand">知行<span>把计划落到每一天</span></div>
+    <div class="hud"><span class="coin">🪙 <b id="hud-coins">0</b></span><span class="hud-rank" id="hud-rank">新兵</span></div>
+  </header>
+
+  <main id="view"></main>
+
+  <nav class="tabbar" id="tabbar">
+    <button data-act="tab" data-tab="today"><span class="t-ico">🏠</span><span class="t-lb">今日</span></button>
+    <button data-act="tab" data-tab="todo"><span class="t-ico">✅</span><span class="t-lb">待办</span></button>
+    <button data-act="tab" data-tab="habit"><span class="t-ico">🔥</span><span class="t-lb">习惯</span></button>
+    <button data-act="tab" data-tab="coll"><span class="t-ico">🎯</span><span class="t-lb">集</span></button>
+    <button data-act="tab" data-tab="me"><span class="t-ico">👤</span><span class="t-lb">我的</span></button>
+  </nav>
+
+  <div id="sheet" class="sheet hidden"></div>
+  <div id="toast" class="toast hidden"></div>
+  <div id="confetti"></div>
+  <input type="file" id="file-import" accept="application/json,.json" hidden>
+</div>
+<script src="app.js"></script>
+</body>
+</html>
