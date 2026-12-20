@@ -9,15 +9,16 @@
 const LS_KEY = 'zhixing-pwa-v1';
 
 // 段位（等级）：每段分成若干小段（step = 每小段所需经验），越往后小段越多、每小段越贵。
-// 王者之后不再有小段上限，按「1星、2星…」累计，每 400 经验 1 星。
+// 升级节奏参考常见 RPG 做法：前期每小段 ≈ 1 天正常使用的收益，整体升一大段约 3~4 天；
+// 越往后成本越高（每段 1.4~1.6 倍），王者之后按「1星、2星…」每 500 经验 1 星。
 const TIERS = [
-  { name: '青铜', subs: ['Ⅲ', 'Ⅱ', 'Ⅰ'], step: 100 },            // 3 小段 × 100 = 300
-  { name: '白银', subs: ['Ⅲ', 'Ⅱ', 'Ⅰ'], step: 150 },            // 3 × 150 = 450
-  { name: '黄金', subs: ['Ⅳ', 'Ⅲ', 'Ⅱ', 'Ⅰ'], step: 200 },      // 4 × 200 = 800
-  { name: '铂金', subs: ['Ⅳ', 'Ⅲ', 'Ⅱ', 'Ⅰ'], step: 250 },      // 4 × 250 = 1000
-  { name: '钻石', subs: ['Ⅴ', 'Ⅳ', 'Ⅲ', 'Ⅱ', 'Ⅰ'], step: 300 }, // 5 × 300 = 1500
-  { name: '星耀', subs: ['Ⅴ', 'Ⅳ', 'Ⅲ', 'Ⅱ', 'Ⅰ'], step: 350 }, // 5 × 350 = 1750
-  { name: '王者', subs: null, step: 400 },                        // 5800 起，每 400 经验升 1 星
+  { name: '青铜', subs: ['Ⅳ', 'Ⅲ', 'Ⅱ', 'Ⅰ'], step: 85 },          // 4 × 85 = 340（约 3~4 天）
+  { name: '白银', subs: ['Ⅳ', 'Ⅲ', 'Ⅱ', 'Ⅰ'], step: 130 },         // 4 × 130 = 520
+  { name: '黄金', subs: ['Ⅳ', 'Ⅲ', 'Ⅱ', 'Ⅰ'], step: 190 },         // 4 × 190 = 760
+  { name: '铂金', subs: ['Ⅴ', 'Ⅳ', 'Ⅲ', 'Ⅱ', 'Ⅰ'], step: 250 },     // 5 × 250 = 1250
+  { name: '钻石', subs: ['Ⅴ', 'Ⅳ', 'Ⅲ', 'Ⅱ', 'Ⅰ'], step: 320 },     // 5 × 320 = 1600
+  { name: '星耀', subs: ['Ⅴ', 'Ⅳ', 'Ⅲ', 'Ⅱ', 'Ⅰ'], step: 400 },     // 5 × 400 = 2000
+  { name: '王者', subs: null, step: 500 },                            // 6470 起，每 500 经验 1 星
 ];
 // 每个段位的起始经验（由上面自动累加算出）
 const TIER_START = [];
@@ -72,7 +73,7 @@ function defaultState() {
   return {
     v: 1,
     tasks: [], collections: [], habits: [], countdowns: [],
-    wake: {}, sleep: {}, mottos: {},
+    wake: {}, sleep: {}, mottos: {}, summaries: {},
     game: {
       xp: 0, coins: 0, rankSeen: 0, lastSignin: null,
       makeup: 0, lastMakeupWeek: null,
@@ -99,6 +100,7 @@ function normalize(o) {
   ['tasks', 'collections', 'habits', 'countdowns'].forEach(k => { if (!Array.isArray(s[k])) s[k] = []; });
   ['wake', 'sleep'].forEach(k => { if (!s[k] || typeof s[k] !== 'object') s[k] = {}; });
   if (!s.mottos || typeof s.mottos !== 'object') s.mottos = {};
+  if (!s.summaries || typeof s.summaries !== 'object') s.summaries = {};
   s.habits.forEach(h => {
     if (!h.log) h.log = {};
     if (!h.pen) h.pen = {};
@@ -119,7 +121,7 @@ function save() {
 
 let state = load();
 // ui：界面状态（不存盘）
-let ui = { tab: 'today', detailColl: null, mood: 'idle' };
+let ui = { tab: 'today', detailColl: null, mood: 'idle', reviewOffset: 0, lastSig: '' };
 
 /* ---------------------- ③ 游戏化 ---------------------- */
 // 段位信息：tierIdx 段位下标，tier 段位对象，star 小段名（Ⅲ/Ⅱ…），stars 王者星数，pct 当前小段进度
@@ -165,8 +167,8 @@ function checkBadges() {
       if (g.badges[b.id]) continue;
       if (b.test()) {
         g.badges[b.id] = today();
-        g.xp += 20; g.activity[today()] = (g.activity[today()] || 0) + 20;
-        showToast(`🎖️ 获得徽章「${b.name}」 +20 经验`);
+        g.xp += XP.badgeXp; g.activity[today()] = (g.activity[today()] || 0) + XP.badgeXp;
+        showToast(`🎖️ 获得徽章「${b.name}」 +${XP.badgeXp} 经验`);
         celebrate();
         changed = true;
       }
@@ -178,31 +180,54 @@ function checkBadges() {
 /* ---------------------- ④ 业务逻辑 ---------------------- */
 // 经验/金币规则（想调数值改这里）
 const XP = {
-  taskBase: 10,        // 待办：没填预估用时，基础 10 分
-  taskPerMin: 0.5,     // 待办：填了预估用时，每 1 分钟 0.5 分（30 分钟=15、1 小时=30、2 小时=60…）
-  taskMax: 150,        // 单条待办经验上限
-  highBonus: 5,        // 高优先级额外 +5
-  collBonus: 1.25,     // 属于「集」的任务，经验 ×1.25
-  habitBase: 15,       // 习惯打卡基础 15 分
-  habitPerStreak: 3,   // 连击每多 1 天，多给 3 分（第 1 天 15、第 2 天 18、第 3 天 21…）
-  habitStreakCap: 20,  // 连击加成最多算 20 天（封顶 15+60=75 分）
-  habitMilestones: [[7, 60, 10], [21, 120, 20], [30, 200, 30], [50, 300, 40], [100, 500, 60]], // 连击里程碑：[天数, 经验大奖, 金币]
-  habitGoalXp: 120, habitGoalCoin: 15, // 习惯「坚持目标天数」达成奖励：+120 经验 +15 金币
-  wake: 10, sleep: 10, // 早起/睡眠打卡
-  signinCoin: 5,       // 每日签到金币
-  penaltyTask: 8,      // 逾期待办（过了日期还没完成）扣 8 经验（高优先级扣 12）
-  penaltyHabit: 5,     // 习惯漏打卡一天，扣 5 经验（用补签卡补回会返还）
-  collRewardBase: 100, collRewardPerTask: 20, collRewardCoin: 20, // 「集」全部完成的大奖：100 + 任务数×20 经验 +20 金币
+  taskBase: 8,          // 待办：基础 8 分
+  taskEstPer15: 1,      // 待办：每填 15 分钟预估 +1 分（30 分钟 10 分、1 小时 12 分、2 小时 16 分…）
+  taskEstBonusMax: 12,  // 时间加成最多 +12（单条待办封顶 20 分，避免"填长时长猛涨经验"）
+  highBonus: 2,         // 高优先级额外 +2
+  collBonus: 1.2,       // 属于「集」的任务，经验 ×1.2
+  habitBase: 12,        // 习惯打卡基础 12 分
+  habitPerStreak: 1,    // 连击每多 1 天 +1 分（第 1 天 12 分…第 11 天起封顶 22 分）
+  habitStreakCap: 10,
+  habitMilestones: [[7, 40, 8], [21, 100, 15], [30, 150, 20], [50, 250, 30], [100, 400, 50]], // 连击里程碑：[天数, 经验, 金币]
+  habitGoalXp: 60, habitGoalCoin: 10, // 习惯「坚持目标天数」达成：+60 经验 +10 金币
+  wake: 8, sleep: 8,    // 早起 / 睡眠打卡（每天各一次）
+  signinCoin: 5,        // 每日签到金币
+  badgeXp: 15,          // 解锁一枚徽章 +15 经验
+  penaltyTask: 8,       // 逾期待办（过了日期还没完成）扣 8 经验（高优先级扣 12）
+  penaltyHabit: 5,      // 习惯漏打卡一天，扣 5 经验（用补签卡补回会返还）
+  collRewardBase: 60, collRewardPerTask: 12, collRewardCoin: 10, // 「集」全部完成的大奖：60 + 任务数×12 经验 +10 金币
 };
+
+// 每日固定打卡时间窗口（分钟）：早起 06:00–10:00；睡眠 22:00–次日 01:00
+const PUNCH = {
+  wake: { start: 6 * 60, end: 10 * 60, label: '06:00–10:00' },
+  sleep: { start: 22 * 60, end: 25 * 60, label: '22:00–01:00' },
+};
+// 判断现在能不能打某种卡：返回 { open, ds }（ds = 这条记录属于哪一天；睡眠 0–1 点算"昨晚"）
+function punchWindowState(kind, now) {
+  now = now || new Date();
+  const mins = now.getHours() * 60 + now.getMinutes(), t = today();
+  if (kind === 'wake') {
+    return { open: mins >= PUNCH.wake.start && mins < PUNCH.wake.end, ds: t };
+  }
+  // 睡眠：22:00–23:59 记到今天；00:00–00:59 记到昨天（同一个"夜晚"）
+  if (mins >= PUNCH.sleep.start) return { open: true, ds: t };
+  if (mins < PUNCH.sleep.end - 24 * 60) return { open: true, ds: addDays(t, -1) };
+  return { open: false, ds: t };
+}
+// 页面自动刷新的判断签名：跨天或打卡窗口开/关变化时触发重绘
+function liveSig() {
+  const now = new Date(), w = punchWindowState('wake', now), s = punchWindowState('sleep', now);
+  return [today(), w.open ? 1 : 0, s.open ? 1 : 0, s.ds].join('|');
+}
 
 // 扣经验（不会扣成负数），返回实际扣了多少
 function loseXp(n) { const g = state.game, before = g.xp; g.xp = Math.max(0, g.xp - n); return before - g.xp; }
 
-// 单条待办完成能拿多少经验：越费时（预估用时越长）分越高
+// 单条待办完成能拿多少经验：越费时（预估用时越长）分越高，但加成有封顶
 function taskXp(x) {
-  let xp = Number(x.estMin) > 0
-    ? Math.min(XP.taskMax, Math.max(XP.taskBase, Math.round(Number(x.estMin) * XP.taskPerMin)))
-    : XP.taskBase;
+  let xp = XP.taskBase;
+  if (Number(x.estMin) > 0) xp += Math.min(XP.taskEstBonusMax, Math.round(Number(x.estMin) / 15) * XP.taskEstPer15);
   if (Number(x.priority) >= 2) xp += XP.highBonus;
   if (x.collectionId) xp = Math.round(xp * XP.collBonus);
   return xp;
@@ -430,19 +455,26 @@ function setPunch(kind, ds, hm) {
   const g = state.game;
   if (!g.given[kind][ds]) {
     g.given[kind][ds] = 1;
-    grant(kind === 'wake' ? XP.wake : XP.sleep, 2);
-    showToast(`${kind === 'wake' ? '☀ 早起' : '🌙 睡眠'}打卡成功 ${hm} · +10 经验`);
+    const gain = kind === 'wake' ? XP.wake : XP.sleep;
+    grant(gain, 2);
+    showToast(`${kind === 'wake' ? '☀ 早起' : '🌙 睡眠'}打卡成功 ${hm} · +${gain} 经验`);
     celebrate(); setMood('happy');
   }
   save(); render();
 }
+// 点打卡按钮：
+//  在窗口内且今天还没打 → 记当前时间；窗口内已有记录 → 可改时间/清除；
+//  窗口外且没记录 → 提示开放时间；有记录 → 可查看/修改
 function onPunch(kind) {
-  const now = new Date(), t = today();
-  let ds = t;
-  if (kind === 'sleep' && now.getHours() < 12) ds = addDays(t, -1); // 中午前点的睡眠算"昨晚"
+  const now = new Date(), st = punchWindowState(kind, now);
   const map = kind === 'wake' ? state.wake : state.sleep;
-  if (map[ds]) { openPunchSheet(kind, ds); } // 已有记录 → 改时间
-  else setPunch(kind, ds, nowHM());
+  if (st.open) {
+    if (map[st.ds]) openPunchSheet(kind, st.ds);
+    else setPunch(kind, st.ds, nowHM());
+  } else {
+    if (map[st.ds]) openPunchSheet(kind, st.ds);
+    else showToast(kind === 'wake' ? '☀ 早起打卡时间是 06:00–10:00，明天早点起吧' : '🌙 睡眠打卡时间是 22:00–01:00，晚上再来打卡');
+  }
 }
 
 /* ---- 集 ---- */
@@ -535,7 +567,7 @@ function applyPenalties() {
 // 重新初始化：清空所有数据，回到全新状态（二次确认后才调用）
 function resetAll() {
   state = defaultState();
-  ui = { tab: 'today', detailColl: null, mood: 'idle' };
+  ui = { tab: 'today', detailColl: null, mood: 'idle', reviewOffset: 0, lastSig: '' };
   try { localStorage.removeItem(LS_KEY); } catch (e) { }
   applyTheme();
   weeklyGift(); // 新的一周补签卡照常发
@@ -692,9 +724,16 @@ function viewToday() {
   const hs = state.habits.filter(h => isScheduled(h, t));
   const doneH = hs.filter(h => h.log[t]).length;
   const wakeT = state.wake[t];
-  const sleepT = state.sleep[t] || state.sleep[addDays(t, -1)];
-  const sleepLabel = state.sleep[t] ? `今天 ${state.sleep[t]}` : (state.sleep[addDays(t, -1)] ? `昨晚 ${state.sleep[addDays(t, -1)]}` : '');
+  const sleepToday = state.sleep[t], sleepYest = state.sleep[addDays(t, -1)];
+  const sleepShown = sleepToday ? `今晚 ${sleepToday}` : (sleepYest ? `昨晚 ${sleepYest}` : '');
+  const sleepDone = !!(sleepToday || sleepYest);
+  const nowD = new Date();
+  const wWin = punchWindowState('wake', nowD), sWin = punchWindowState('sleep', nowD);
+  const wakeOpen = wWin.open && !wakeT;
+  const sleepOpen = sWin.open && !state.sleep[sWin.ds];
+  const sleepState = sleepOpen ? 'open' : (sleepDone ? 'done' : 'closed');
   const mt = (state.mottos && state.mottos[t]) || '';
+  const sum = (state.summaries && state.summaries[t]) || '';
 
   return `
   <button class="motto-card ${mt ? '' : 'empty'}" data-act="motto-edit">
@@ -731,17 +770,28 @@ function viewToday() {
     ${hs.length ? `<div class="habit-row">${hs.map(habitPill).join('')}</div>` : '<div class="empty">还没有今天的习惯，去「习惯」页新建一个</div>'}
   </div>
 
-  <div class="sec-title">🌅 早起 · 🌙 睡眠</div>
+  <div class="sec-title">🌅 早起 · 🌙 睡眠 <small>固定时间打卡 · 每天刷新</small></div>
   <div class="card">
     <div class="punch-row">
-      <button class="punch ${wakeT ? 'done' : ''}" data-act="punch" data-kind="wake">
-        <span class="p-ico">☀</span><span class="p-txt">${wakeT ? `早起 ${wakeT}` : '早起打卡'}</span>
+      <button class="punch ${wakeT ? 'done' : (wakeOpen ? 'open' : 'closed')}" data-act="punch" data-kind="wake">
+        <span class="p-ico">☀</span>
+        <span class="p-txt">${wakeT ? `早起 ${wakeT}` : '早起打卡'}</span>
+        <span class="p-sub">${wakeT ? '已打卡 ✓' : (wakeOpen ? '06:00–10:00 · 点我打卡' : '06:00–10:00')}</span>
       </button>
-      <button class="punch ${sleepT ? 'done' : ''}" data-act="punch" data-kind="sleep">
-        <span class="p-ico">🌙</span><span class="p-txt">${sleepLabel || '睡眠打卡'}</span>
+      <button class="punch ${sleepState === 'done' ? 'done' : (sleepState === 'open' ? 'open' : 'closed')}" data-act="punch" data-kind="sleep">
+        <span class="p-ico">🌙</span>
+        <span class="p-txt">${sleepState === 'open' ? '睡眠打卡' : (sleepShown || '睡眠打卡')}</span>
+        <span class="p-sub">${sleepState === 'open' ? '22:00–01:00 · 点我打卡' : (sleepState === 'done' ? '已打卡 ✓' : '22:00–01:00')}</span>
       </button>
     </div>
-  </div>`;
+  </div>
+
+  <div class="sec-title">📝 今天的总结</div>
+  <button class="card summary-card ${sum ? '' : 'empty'}" data-act="summary-edit">
+    <div class="summary-text">${sum ? esc(sum).replace(/\n/g, '<br>') : '点这里，写下今天的总结：做了什么、哪里可以更好、想对明天说什么…'}</div>
+    ${sum ? '<div class="summary-edit-hint">点一下修改</div>' : ''}
+  </button>
+  <button class="btn ghost block" data-act="review-open" style="margin-top:12px">📖 每日回顾（早起 · 睡眠 · 一句话 · 总结）</button>`;
 }
 
 function viewTodo() {
@@ -860,6 +910,15 @@ function render() {
   else if (ui.tab === 'habit') v.innerHTML = viewHabit();
   else if (ui.tab === 'coll') v.innerHTML = ui.detailColl ? viewCollDetail(ui.detailColl) : viewColl();
   else v.innerHTML = viewMe();
+  ui.lastSig = liveSig(); // 记录当前日期+打卡窗口状态，供 autoRefresh 比对
+}
+
+// 自动刷新：开着 App 跨过零点、或到了/过了打卡时间窗口时自动重绘（弹层编辑中不打断）
+function autoRefresh() {
+  if (liveSig() === ui.lastSig) return;
+  const sh = document.getElementById('sheet');
+  if (sh && !sh.classList.contains('hidden')) return;
+  render();
 }
 
 /* ---------------------- ⑥ 弹层 & 提示 & 特效 ---------------------- */
@@ -1035,6 +1094,51 @@ function openMottoSheet() {
   setTimeout(() => { const ta = document.querySelector('#f-motto textarea'); if (ta) ta.focus(); }, 80);
 }
 
+// 每日总结：写给今天做了什么 / 明天要注意什么（按日期存）
+function openSummarySheet() {
+  const t = today(), cur = (state.summaries && state.summaries[t]) || '';
+  openSheet(`
+    <h3>📝 今天的总结</h3>
+    <form id="f-summary">
+      <label>今天做了什么、哪里可以更好、想对明天说什么（最多 300 字）
+        <textarea name="text" rows="5" maxlength="300" placeholder="比如：完成了概率论作业，但晚上有点拖，明天先做最难的那件事">${esc(cur)}</textarea></label>
+      <div class="form-btns"><button type="button" class="btn ghost" data-close>取消</button><button type="submit" class="btn">保存</button></div>
+      ${cur ? `<button type="button" class="btn danger block" data-act="summary-clear">清空今日总结</button>` : ''}
+    </form>`);
+  setTimeout(() => { const ta = document.querySelector('#f-summary textarea'); if (ta) ta.focus(); }, 80);
+}
+
+// 每日回顾：每 7 天一组，回看这几天早起/睡眠/标语/总结/完成了什么
+function openReview() {
+  const t = today(), off = Math.max(0, ui.reviewOffset || 0);
+  const end = addDays(t, -off * 7);
+  const days = []; for (let i = 0; i < 7; i++) days.push(addDays(end, -i));
+  const range = `${days[6].slice(5)} ~ ${days[0].slice(5)}`;
+  const rows = days.map(ds => {
+    const wake = state.wake[ds], sleep = state.sleep[ds];
+    const mt = (state.mottos && state.mottos[ds]) || '', sm = (state.summaries && state.summaries[ds]) || '';
+    const tasksDone = state.tasks.filter(x => x.done && x.doneAt === ds).length;
+    const habitDone = state.habits.filter(h => h.log && h.log[ds]).length;
+    const xp = state.game.activity[ds] || 0;
+    const empty = !wake && !sleep && !mt && !sm && !tasksDone && !habitDone;
+    return `<div class="rv-day ${empty ? 'empty' : ''}">
+      <div class="rv-head"><b>${cnDate(ds)}</b><span>${empty ? '这天没有记录' : `+${xp} 经验 · 待办 ${tasksDone} · 习惯 ${habitDone}`}</span></div>
+      <div class="rv-row"><i>☀ 早起</i><span>${wake || '—'}</span></div>
+      <div class="rv-row"><i>🌙 睡眠</i><span>${sleep || '—'}</span></div>
+      <div class="rv-row"><i>✎ 标语</i><span>${mt ? `“${esc(mt)}”` : '—'}</span></div>
+      <div class="rv-row"><i>📝 总结</i><span>${sm ? esc(sm).replace(/\n/g, '<br>') : '—'}</span></div>
+    </div>`;
+  }).join('');
+  openSheet(`
+    <h3>📖 每日回顾 · ${range}</h3>
+    <div class="rv-nav">
+      <button type="button" class="btn small ghost" data-act="review-go" data-v="${off + 1}">‹ 更早 7 天</button>
+      <button type="button" class="btn small ghost" data-act="review-go" data-v="${Math.max(0, off - 1)}" ${off === 0 ? 'disabled style="opacity:.4"' : ''}>更新 7 天 ›</button>
+    </div>
+    <div class="rv-list">${rows}</div>
+    <div class="form-btns" style="margin-top:10px"><button type="button" class="btn ghost" data-close>关闭</button></div>`);
+}
+
 function openPunchSheet(kind, ds) {
   const map = kind === 'wake' ? state.wake : state.sleep;
   const cur = map[ds] || '';
@@ -1102,6 +1206,13 @@ document.addEventListener('click', e => {
     case 'tab': ui.tab = el.dataset.tab; ui.detailColl = null; closeSheet(); render(); window.scrollTo(0, 0); break;
     case 'signin': doSignin(); break;
     case 'motto-edit': openMottoSheet(); break;
+    case 'summary-edit': openSummarySheet(); break;
+    case 'summary-clear':
+      if (state.summaries) delete state.summaries[today()];
+      closeSheet(); save(); render(); showToast('已清空今日总结');
+      break;
+    case 'review-open': ui.reviewOffset = 0; openReview(); break;
+    case 'review-go': ui.reviewOffset = Math.max(0, Number(el.dataset.v) || 0); openReview(); break;
     case 'motto-clear':
       if (state.mottos) delete state.mottos[today()];
       closeSheet(); save(); render(); showToast('已清空今日标语');
@@ -1260,6 +1371,14 @@ document.addEventListener('submit', e => {
     closeSheet(); save(); render();
     showToast(text ? '✎ 已送给今天的自己' : '已清空今日标语');
   }
+
+  else if (form.id === 'f-summary') {
+    const text = (fd.get('text') || '').trim();
+    if (!state.summaries) state.summaries = {};
+    if (text) state.summaries[today()] = text; else delete state.summaries[today()];
+    closeSheet(); save(); render();
+    showToast(text ? '📝 已记下今天的总结' : '已清空今日总结');
+  }
 });
 
 // 下拉框变化
@@ -1324,9 +1443,11 @@ function applyTheme() {
   } catch (e) { }
   weeklyGift();
   const penMsgs = applyPenalties();
+  // 段位门槛调整（如 v2.0 放慢升级）后：静默对齐 rankSeen，避免无故弹出"段位下滑"
+  { const li0 = levelInfo(); if (state.game.rankSeen > li0.tierIdx) { state.game.rankSeen = li0.tierIdx; save(); } }
   render();
   if (penMsgs.length) setTimeout(() => showToast('📉 ' + (penMsgs.length === 1 ? penMsgs[0] : penMsgs[0] + ` 等 ${penMsgs.length} 项扣分`)), 500);
-  setInterval(checkReminders, 30000);
+  setInterval(() => { checkReminders(); autoRefresh(); }, 30000);
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) {
       const msgs = applyPenalties();
