@@ -575,6 +575,24 @@ function resetAll() {
   showToast('🔄 已重新初始化，全新开始！');
 }
 
+// 检查更新：清掉旧版离线缓存/旧 Service Worker（不动 localStorage 数据）后重载
+async function checkUpdate() {
+  showToast('🔄 正在获取最新版…');
+  try {
+    if ('caches' in window) {
+      const ks = await caches.keys();
+      await Promise.all(ks.map(k => caches.delete(k).catch(() => false)));
+    }
+  } catch (e) { }
+  try {
+    if ('serviceWorker' in navigator) {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(regs.map(r => r.unregister().catch(() => false)));
+    }
+  } catch (e) { }
+  setTimeout(() => { try { location.reload(); } catch (e) { } }, 350);
+}
+
 function exportData() {
   const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
   const a = document.createElement('a');
@@ -891,10 +909,12 @@ function viewMe() {
       <span style="display:flex;gap:8px"><button class="btn small ghost" data-act="export">导出</button><button class="btn small ghost" data-act="import">导入</button></span></div>
     <div class="set-row"><span>提醒通知<br><small class="muted">电脑浏览器开着页面时会响；iPhone 主屏版暂不支持后台提醒</small></span>
       <button class="btn small ghost" data-act="notify">${('Notification' in window && Notification.permission === 'granted') ? '已开启' : '开启'}</button></div>
+    <div class="set-row"><span>检查更新<br><small class="muted">打开还是旧界面时点一下，不会清空数据</small></span>
+      <button class="btn small ghost" data-act="check-update">检查更新</button></div>
     <div class="set-row"><span>重置数据<br><small class="muted">清空全部待办/习惯/经验，回到全新初始状态</small></span>
       <button class="btn small danger" data-act="reset-all">重新初始化</button></div>
   </div>
-  <div class="hint">数据只存在这台设备的浏览器里，不上传。当前版本 v1.0 · PWA 版（可添加到 iPhone 主屏幕）。</div>`;
+  <div class="hint">数据只存在这台设备的浏览器里，不上传。当前版本 v2.1 · PWA 版（可添加到 iPhone 主屏幕）。</div>`;
 }
 
 function render() {
@@ -1274,6 +1294,7 @@ document.addEventListener('click', e => {
         if (confirm('再确认一次：清空后无法恢复（建议先导出备份）。真的重置吗？')) resetAll();
       }
       break;
+    case 'check-update': checkUpdate(); break;
   }
 });
 
@@ -1457,8 +1478,26 @@ function applyTheme() {
   });
   // 注册 Service Worker（离线可用需要 https 或 localhost）
   if ('serviceWorker' in navigator && location.protocol.indexOf('http') === 0) {
+    const hadController = !!navigator.serviceWorker.controller;
+    let swReloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController || swReloaded) return;
+      swReloaded = true;
+      location.reload();
+    });
     window.addEventListener('load', () => {
-      navigator.serviceWorker.register('sw.js').catch(() => { });
+      navigator.serviceWorker.register('sw.js?v=3', { updateViaCache: 'none' }).then(reg => {
+        // 清掉旧版本注册的 Service Worker（如早期的 sw.js），避免旧离线缓存继续顶替新页面
+        navigator.serviceWorker.getRegistrations().then(rs => rs.forEach(r => {
+          const w = r.active || r.waiting || r.installing;
+          const u = (w && w.scriptURL) || '';
+          if (u && u.indexOf('sw.js?v=3') < 0) r.unregister().catch(() => { });
+        })).catch(() => { });
+        const ping = () => { try { reg.update().catch(() => { }); } catch (e) { } };
+        ping();
+        document.addEventListener('visibilitychange', () => { if (!document.hidden) ping(); });
+        setInterval(ping, 30 * 60 * 1000);
+      }).catch(() => { });
     });
   }
 })();
